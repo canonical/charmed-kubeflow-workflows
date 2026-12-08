@@ -1,0 +1,63 @@
+name: Request MLOps review
+
+# Re-requests a review from the team when a member of that team approves
+# a PR targeting main (submitting a review consumes the team's review request).
+#
+# Reusable workflow: call it from a workflow triggered by `pull_request_review`
+# (types: [submitted]), since it reads the caller's review event payload.
+#
+# The "needs 2+ approvals" condition is hardcoded: because we can't read that
+# setting without admin rights.
+
+on:
+  workflow_call:
+    inputs:
+      team:
+        type: string
+        default: canonical/mlops
+        description: Team to request a review from, in the format <ORGANIZATION>/<TEAM_SLUG>
+    secrets:
+      GH_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  check:
+    # Run when:
+    # PR is not a draft
+    # PR is against main
+    # A user just approved the PR
+    # The user belongs to the <team> given as an input
+    if: github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.state == 'open' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    outputs:
+      is-member: ${{ steps.membership.outputs.is-member }}
+    steps:
+      - id: membership
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}  # needs org Members read
+          TEAM: ${{ inputs.team }}
+          REVIEWER: ${{ github.event.review.user.login }}
+        run: |
+          # Get the parts before and after the slash
+          org="${TEAM%%/*}"
+          slug="${TEAM#*/}"
+          state=$(gh api "orgs/$org/teams/$slug/memberships/$REVIEWER" --jq .state 2>/dev/null || true)
+          if [ "$state" = "active" ]; then
+            echo "is-member=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is-member=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  request:
+    needs: check
+    if: needs.check.outputs.is-member == 'true'
+    uses: canonical/charmed-kubeflow-workflows/.github/workflows/request-mlops-review.yaml@main
+    with:
+      reviewer: ${{ inputs.team }}
+      pr-number: ${{ github.event.pull_request.number }}
+    secrets:
+      GH_TOKEN: ${{ secrets.GH_TOKEN }}
