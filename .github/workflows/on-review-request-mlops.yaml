@@ -47,7 +47,12 @@ jobs:
           # Get the parts before and after the slash
           org="${TEAM%%/*}"
           slug="${TEAM#*/}"
-          state=$(gh api "orgs/$org/teams/$slug/memberships/$REVIEWER" --jq .state 2>/dev/null || true)
+          if ! state=$(gh api "orgs/$org/teams/$slug/memberships/$REVIEWER" --jq .state 2>&1); then
+            case "$state" in
+              *"(HTTP 404)"*) state="" ;;
+              *) printf '%s\n' "$state" >&2; exit 1 ;;
+            esac
+          fi
           if [ "$state" = "active" ]; then
             echo "is-member=true" >> "$GITHUB_OUTPUT"
           else
