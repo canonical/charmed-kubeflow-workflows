@@ -97,7 +97,12 @@ jobs:
                 '[.[] | select(.id != $id and .at > $from and .at < $to) | .user] | unique | .[]')
 
           for user in $reviewers; do
-            state=$(gh api "orgs/$org/teams/$slug/memberships/$user" --jq .state 2>/dev/null || true)
+            if ! state=$(gh api "orgs/$org/teams/$slug/memberships/$user" --jq .state 2>&1); then
+              case "$state" in
+                *"(HTTP 404)"*) state="" ;;
+                *) printf '%s\n' "$state" >&2; exit 1 ;;
+              esac
+            fi
             if [ "$state" = "active" ]; then
               echo "$user (team member) already reviewed after the request; it was consumed."
               echo "pending=false" >> "$GITHUB_OUTPUT"
