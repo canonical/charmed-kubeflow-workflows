@@ -32,6 +32,7 @@ jobs:
     # A user just approved the PR
     # The user belongs to the <team> given as an input
     # The <team> review request was still pending when the review was submitted
+    # The PR still needs more approvals (fewer than the required number)
     if: github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.state == 'open' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     outputs:
@@ -62,7 +63,8 @@ jobs:
       # GitHub drops the team's review request when a member reviews, and records no
       # event for it. So we check the order of events instead: the request is pending
       # if the latest team event before this review is a request (not a removal) and
-      # no other team member reviewed after it.
+      # no other team member reviewed after it. It's also not pending if the PR
+      # already has the required number of approvals.
       - id: pending
         if: steps.membership.outputs.is-member == 'true'
         env:
@@ -72,10 +74,26 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           REVIEW_ID: ${{ github.event.review.id }}
           SUBMITTED_AT: ${{ github.event.review.submitted_at }}
+          # Hardcoded: we can't read the branch protection setting without admin rights
+          REQUIRED_APPROVALS: 2
         run: |
           set -euo pipefail
           org="${TEAM%%/*}"
           slug="${TEAM#*/}"
+
+          # Count current approvals: the latest review of each user, ignoring comments
+          # and pending reviews. A dismissed or changes-requested review is not an approval.
+          approvals=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews" \
+            --jq '.[] | {user: .user.login, state, at: .submitted_at}' \
+            | jq -s '[.[] | select(.state != "COMMENTED" and .state != "PENDING")]
+                | group_by(.user) | map(sort_by(.at) | last)
+                | map(select(.state == "APPROVED")) | length')
+          echo "Approvals: $approvals/$REQUIRED_APPROVALS"
+          if [ "$approvals" -ge "$REQUIRED_APPROVALS" ]; then
+            echo "Enough approvals; no more reviews needed."
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           # Latest request/removal of the team before this review
           last=$(gh api --paginate "repos/$REPO/issues/$PR/timeline" \
