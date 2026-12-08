@@ -95,16 +95,14 @@ jobs:
             exit 0
           fi
 
-          # The timeline is in chronological order and a "reviewed" event has the same ID
-          # as the review, so we use position instead of timestamps (which only have
-          # one-second resolution). Keep the events before this review.
+          # Get all team review events before this review in chronological order
           before=$(gh api --paginate "repos/$REPO/issues/$PR/timeline" \
             --jq '.[] | select(.event=="review_requested" or .event=="review_request_removed" or .event=="reviewed") | {event, id, slug: .requested_team.slug, user: .user.login}' \
             | jq -s -c --argjson id "$REVIEW_ID" \
                 '(map(.event=="reviewed" and .id==$id) | index(true)) as $i
                  | if $i == null then error("review \($id) not found in the timeline") else .[:$i] end')
 
-          # Latest request/removal of the team before this review
+          # Get latest request/removal of the team before this review
           last=$(jq -c --arg slug "$slug" \
             '[to_entries[] | select(.value.event != "reviewed" and .value.slug == $slug)] | last' <<<"$before")
           echo "Latest team event before the review: $last"
