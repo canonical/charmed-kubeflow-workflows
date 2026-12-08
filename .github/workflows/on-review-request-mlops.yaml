@@ -55,7 +55,7 @@ jobs:
   request:
     needs: check
     if: needs.check.outputs.is-member == 'true'
-    uses: canonical/charmed-kubeflow-workflows/.github/workflows/request-mlops-review.yaml@main
+    uses: canonical/charmed-kubeflow-workflows/.github/workflows/request-review.yaml@main
     with:
       reviewer: ${{ inputs.team }}
       pr-number: ${{ github.event.pull_request.number }}
