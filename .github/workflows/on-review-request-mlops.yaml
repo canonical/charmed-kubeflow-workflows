@@ -31,10 +31,12 @@ jobs:
     # PR is against main
     # A user just approved the PR
     # The user belongs to the <team> given as an input
+    # The <team> review request was still pending when the review was submitted
     if: github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.state == 'open' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     outputs:
       is-member: ${{ steps.membership.outputs.is-member }}
+      pending: ${{ steps.pending.outputs.pending }}
     steps:
       - id: membership
         env:
@@ -52,9 +54,57 @@ jobs:
             echo "is-member=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # GitHub drops the team's review request when a member reviews, and records no
+      # event for it. So we check the order of events instead: the request is pending
+      # if the latest team event before this review is a request (not a removal) and
+      # no other team member reviewed after it.
+      - id: pending
+        if: steps.membership.outputs.is-member == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          TEAM: ${{ inputs.team }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          REVIEW_ID: ${{ github.event.review.id }}
+          SUBMITTED_AT: ${{ github.event.review.submitted_at }}
+        run: |
+          set -euo pipefail
+          org="${TEAM%%/*}"
+          slug="${TEAM#*/}"
+
+          # Latest request/removal of the team before this review
+          last=$(gh api --paginate "repos/$REPO/issues/$PR/timeline" \
+            --jq '.[] | select(.event=="review_requested" or .event=="review_request_removed") | {event, slug: .requested_team.slug, at: .created_at}' \
+            | jq -s -c --arg slug "$slug" --arg at "$SUBMITTED_AT" \
+                '[.[] | select(.slug==$slug and .at < $at)] | sort_by(.at) | last')
+          echo "Latest team event before the review: $last"
+          if [ "$(jq -r '.event // empty' <<<"$last")" != "review_requested" ]; then
+            echo "Team was not requested (or the request was removed); nothing to do."
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          requested_at=$(jq -r '.at' <<<"$last")
+
+          # Other reviewers between the request and this review
+          reviewers=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews" \
+            --jq '.[] | {id, user: .user.login, at: .submitted_at}' \
+            | jq -s -r --argjson id "$REVIEW_ID" --arg from "$requested_at" --arg to "$SUBMITTED_AT" \
+                '[.[] | select(.id != $id and .at > $from and .at < $to) | .user] | unique | .[]')
+
+          for user in $reviewers; do
+            state=$(gh api "orgs/$org/teams/$slug/memberships/$user" --jq .state 2>/dev/null || true)
+            if [ "$state" = "active" ]; then
+              echo "$user (team member) already reviewed after the request; it was consumed."
+              echo "pending=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+
+          echo "pending=true" >> "$GITHUB_OUTPUT"
+
   request:
     needs: check
-    if: needs.check.outputs.is-member == 'true'
+    if: needs.check.outputs.is-member == 'true' && needs.check.outputs.pending == 'true'
     uses: ./.github/workflows/request-review.yaml  # TEMPORARY: test only, revert to the full path @main
     with:
       reviewer: ${{ inputs.team }}
