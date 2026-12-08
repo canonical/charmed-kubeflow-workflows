@@ -1,0 +1,17 @@
+name: Call request MLOps review
+
+# TEMPORARY: caller used only to test on_review_request_mlops.yaml. Do not merge.
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  request:
+    uses: ./.github/workflows/on_review_request_mlops.yaml
+    secrets:
+      GH_TOKEN: ${{ secrets.GH_TOKEN }}
