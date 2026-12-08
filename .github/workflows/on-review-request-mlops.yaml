@@ -32,6 +32,7 @@ jobs:
     # A user just approved the PR
     # The user belongs to the <team> given as an input
     # The <team> review request was still pending when the review was submitted
+    # The PR still needs more approvals (fewer than the required number)
     if: github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.state == 'open' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     outputs:
@@ -47,7 +48,12 @@ jobs:
           # Get the parts before and after the slash
           org="${TEAM%%/*}"
           slug="${TEAM#*/}"
-          state=$(gh api "orgs/$org/teams/$slug/memberships/$REVIEWER" --jq .state 2>/dev/null || true)
+          if ! state=$(gh api "orgs/$org/teams/$slug/memberships/$REVIEWER" --jq .state 2>&1); then
+            case "$state" in
+              *"(HTTP 404)"*) state="" ;;
+              *) printf '%s\n' "$state" >&2; exit 1 ;;
+            esac
+          fi
           if [ "$state" = "active" ]; then
             echo "is-member=true" >> "$GITHUB_OUTPUT"
           else
@@ -58,6 +64,7 @@ jobs:
       # event for it. So we check the order of events instead, the request is pending if:
       # - The latest team event before this review is a request and not a removal
       # - No other team member reviewed after the latest team event
+      # - The PR doesn't already have the required number of approvals
       - id: pending
         if: steps.membership.outputs.is-member == 'true'
         env:
@@ -67,11 +74,27 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           REVIEW_ID: ${{ github.event.review.id }}
           SUBMITTED_AT: ${{ github.event.review.submitted_at }}
+          # Hardcoded: we can't read the branch protection setting without admin rights
+          REQUIRED_APPROVALS: 2
         run: |
           set -euo pipefail
           # Get the parts before and after the slash
           org="${TEAM%%/*}"
           slug="${TEAM#*/}"
+
+          # Count current approvals: the latest review of each user, ignoring comments
+          # and pending reviews. A dismissed or changes-requested review is not an approval.
+          approvals=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews" \
+            --jq '.[] | {user: .user.login, state, at: .submitted_at}' \
+            | jq -s '[.[] | select(.state != "COMMENTED" and .state != "PENDING")]
+                | group_by(.user) | map(sort_by(.at) | last)
+                | map(select(.state == "APPROVED")) | length')
+          echo "Approvals: $approvals/$REQUIRED_APPROVALS"
+          if [ "$approvals" -ge "$REQUIRED_APPROVALS" ]; then
+            echo "Enough approvals; no more reviews needed."
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           # Latest request/removal of the team before this review
           # The review time is received from the GitHub event
@@ -96,7 +119,12 @@ jobs:
 
           # Check if any of them is a team member
           for user in $reviewers; do
-            state=$(gh api "orgs/$org/teams/$slug/memberships/$user" --jq .state 2>/dev/null || true)
+            if ! state=$(gh api "orgs/$org/teams/$slug/memberships/$user" --jq .state 2>&1); then
+              case "$state" in
+                *"(HTTP 404)"*) state="" ;;
+                *) printf '%s\n' "$state" >&2; exit 1 ;;
+              esac
+            fi
             if [ "$state" = "active" ]; then
               echo "$user (team member) already reviewed after the request; it was consumed."
               echo "pending=false" >> "$GITHUB_OUTPUT"
