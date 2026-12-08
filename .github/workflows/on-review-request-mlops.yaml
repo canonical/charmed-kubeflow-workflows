@@ -55,7 +55,7 @@ jobs:
   request:
     needs: check
     if: needs.check.outputs.is-member == 'true'
-    uses: ./.github/workflows/request-mlops-review.yaml  # TEMPORARY: test only, revert to the full path @main
+    uses: ./.github/workflows/request-review.yaml  # TEMPORARY: test only, revert to the full path @main
     with:
       reviewer: ${{ inputs.team }}
       pr-number: ${{ github.event.pull_request.number }}
