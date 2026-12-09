@@ -1,0 +1,20 @@
+# Meant to be copied over as is in repositories that want the MLOps team
+# review to be re-requested after a team member approves a PR, with the
+# name `on_review_request_mlops.yaml`.
+# The GH_TOKEN secret (inherited) needs org Members read and pull-requests write permissions.
+name: Request MLOps review
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+jobs:
+  request-review:
+    uses: canonical/charmed-kubeflow-workflows/.github/workflows/on-review-request-mlops.yaml@main
+    permissions:
+      contents: read
+      pull-requests: write
+    with:
+      team: canonical/mlops
+      base-branch: main
+    secrets: inherit

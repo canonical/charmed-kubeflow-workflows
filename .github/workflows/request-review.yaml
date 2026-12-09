@@ -1,0 +1,36 @@
+name: Request review from user or team
+
+# Description:
+#   Automates request of reviews. To be used in downstream workflows.
+
+on:
+  workflow_call:
+    inputs:
+      reviewer:
+        type: string
+        required: true
+        description: |
+          Name of user or team to assign to the pull request. For teams, use the format
+          <ORGANIZATION>/<TEAM_SLUG>
+      pr-number:
+        type: string
+        required: true
+        description: Number of the pull request
+    secrets:
+      GH_TOKEN:
+        required: true
+
+permissions:
+  # To edit the pull request and assign a reviewer
+  pull-requests: write
+
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          REVIEWER: ${{ inputs.reviewer }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          REPO: ${{ github.repository }}
+        run: gh pr edit "$PR_NUMBER" --repo "$REPO" --add-reviewer "$REVIEWER"
