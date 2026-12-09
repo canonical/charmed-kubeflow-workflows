@@ -16,4 +16,5 @@ jobs:
       pull-requests: write
     with:
       team: canonical/mlops
+      base-branch: main
     secrets: inherit

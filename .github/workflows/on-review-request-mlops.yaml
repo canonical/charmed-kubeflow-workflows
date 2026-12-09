@@ -1,7 +1,7 @@
 name: Request MLOps review
 
 # Re-requests a review from the team when a member of that team approves
-# a PR targeting main (submitting a review consumes the team's review request).
+# a PR targeting the configured base branch (submitting a review consumes the team's review request).
 #
 # Reusable workflow: call it from a workflow triggered by `pull_request_review`
 # (types: [submitted]), since it reads the caller's review event payload.
@@ -16,6 +16,10 @@ on:
         type: string
         default: canonical/mlops
         description: Team to request a review from, in the format <ORGANIZATION>/<TEAM_SLUG>
+      base-branch:
+        type: string
+        default: main
+        description: Only act on PRs targeting this branch
     secrets:
       GH_TOKEN:
         required: true
@@ -28,12 +32,12 @@ jobs:
   check:
     # Run when:
     # PR is not a draft
-    # PR is against main
+    # PR is against the <base-branch> given as an input
     # A user just approved the PR
     # The user belongs to the <team> given as an input
     # The <team> review request was still pending when the review was submitted
     # The PR still needs more approvals (fewer than the required number)
-    if: github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.state == 'open' && !github.event.pull_request.draft
+    if: github.event.review.state == 'approved' && github.event.pull_request.base.ref == inputs.base-branch && github.event.pull_request.state == 'open' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     outputs:
       is-member: ${{ steps.membership.outputs.is-member }}
