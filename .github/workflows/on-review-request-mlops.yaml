@@ -1,0 +1,145 @@
+name: Request MLOps review
+
+# Re-requests a review from the team when a member of that team approves
+# a PR targeting main (submitting a review consumes the team's review request).
+#
+# Reusable workflow: call it from a workflow triggered by `pull_request_review`
+# (types: [submitted]), since it reads the caller's review event payload.
+#
+# The "needs 2+ approvals" condition is hardcoded: because we can't read that
+# setting without admin rights.
+
+on:
+  workflow_call:
+    inputs:
+      team:
+        type: string
+        default: canonical/mlops
+        description: Team to request a review from, in the format <ORGANIZATION>/<TEAM_SLUG>
+    secrets:
+      GH_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  check:
+    # Run when:
+    # PR is not a draft
+    # PR is against main
+    # A user just approved the PR
+    # The user belongs to the <team> given as an input
+    # The <team> review request was still pending when the review was submitted
+    # The PR still needs more approvals (fewer than the required number)
+    if: github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.state == 'open' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    outputs:
+      is-member: ${{ steps.membership.outputs.is-member }}
+      pending: ${{ steps.pending.outputs.pending }}
+    steps:
+      - id: membership
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}  # needs org Members read
+          TEAM: ${{ inputs.team }}
+          REVIEWER: ${{ github.event.review.user.login }}
+        run: |
+          # Get the parts before and after the slash
+          org="${TEAM%%/*}"
+          slug="${TEAM#*/}"
+          if ! state=$(gh api "orgs/$org/teams/$slug/memberships/$REVIEWER" --jq .state 2>&1); then
+            case "$state" in
+              *"(HTTP 404)"*) state="" ;;
+              *) printf '%s\n' "$state" >&2; exit 1 ;;
+            esac
+          fi
+          if [ "$state" = "active" ]; then
+            echo "is-member=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is-member=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # GitHub drops the team's review request when a member reviews, and records no
+      # event for it. So we check the order of events instead, the request is pending if:
+      # - The latest team event before this review is a request and not a removal
+      # - No other team member reviewed after the latest team event
+      # - The PR doesn't already have the required number of approvals
+      - id: pending
+        if: steps.membership.outputs.is-member == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          TEAM: ${{ inputs.team }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          REVIEW_ID: ${{ github.event.review.id }}
+          # Hardcoded: we can't read the branch protection setting without admin rights
+          REQUIRED_APPROVALS: 2
+        run: |
+          set -euo pipefail
+          # Get the parts before and after the slash
+          org="${TEAM%%/*}"
+          slug="${TEAM#*/}"
+
+          # Count current approvals: the latest review of each user, ignoring comments
+          # and pending reviews. A dismissed or changes-requested review is not an approval.
+          approvals=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews" \
+            --jq '.[] | {id, user: .user.login, state}' \
+            | jq -s '[.[] | select(.state != "COMMENTED" and .state != "PENDING")]
+                | group_by(.user) | map(sort_by(.id) | last)
+                | map(select(.state == "APPROVED")) | length')
+          echo "Approvals: $approvals/$REQUIRED_APPROVALS"
+          if [ "$approvals" -ge "$REQUIRED_APPROVALS" ]; then
+            echo "Enough approvals; no more reviews needed."
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Get all team review events before this review in chronological order
+          before=$(gh api --paginate "repos/$REPO/issues/$PR/timeline" \
+            --jq '.[] | select(.event=="review_requested" or .event=="review_request_removed" or .event=="reviewed") | {event, id, slug: .requested_team.slug, user: .user.login}' \
+            | jq -s -c --argjson id "$REVIEW_ID" \
+                '(map(.event=="reviewed" and .id==$id) | index(true)) as $i
+                 | if $i == null then error("review \($id) not found in the timeline") else .[:$i] end')
+
+          # Get latest request/removal of the team before this review
+          last=$(jq -c --arg slug "$slug" \
+            '[to_entries[] | select(.value.event != "reviewed" and .value.slug == $slug)] | last' <<<"$before")
+          echo "Latest team event before the review: $last"
+          # The last event involving the team should be "review_requested"
+          if [ "$(jq -r '.value.event // empty' <<<"$last")" != "review_requested" ]; then
+            echo "Team was not requested (or the request was removed); nothing to do."
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Get other reviewers between the request and this review
+          reviewers=$(jq -r --argjson k "$(jq '.key' <<<"$last")" \
+            '.[($k + 1):] | map(select(.event == "reviewed") | .user) | unique | .[]' <<<"$before")
+
+          # Check if any of them is a team member
+          for user in $reviewers; do
+            if ! state=$(gh api "orgs/$org/teams/$slug/memberships/$user" --jq .state 2>&1); then
+              case "$state" in
+                *"(HTTP 404)"*) state="" ;;
+                *) printf '%s\n' "$state" >&2; exit 1 ;;
+              esac
+            fi
+            if [ "$state" = "active" ]; then
+              echo "$user (team member) already reviewed after the request; it was consumed."
+              echo "pending=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+
+          echo "pending=true" >> "$GITHUB_OUTPUT"
+
+  request:
+    needs: check
+    if: needs.check.outputs.is-member == 'true' && needs.check.outputs.pending == 'true'
+    uses: ./.github/workflows/request-review.yaml  # TEMPORARY: test only, revert to the full path @main
+    with:
+      reviewer: ${{ inputs.team }}
+      pr-number: ${{ github.event.pull_request.number }}
+    secrets:
+      GH_TOKEN: ${{ secrets.GH_TOKEN }}
